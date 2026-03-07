@@ -1,50 +1,97 @@
 # Layer10 Considerations Writeup
 
-This document addresses three crucial architectural challenges in designing an organizational memory system, beyond what was explicitly implemented in the prototype codebase. 
+This document discusses several important architectural challenges that arise when designing an organizational memory system. These considerations extend beyond what was directly implemented in the prototype and outline how such a system could operate in a real production environment.
 
 ---
 
-### 1. How to connect unstructured chat to structured Jira tickets
+## 1. Linking Unstructured Chat with Structured Jira Tickets
 
-Connecting fluid, unstructured chat (like Slack/Teams) to structured work systems (like Jira/Linear) involves bridging two fundamentally different semantic spaces: *Intent/Discussion* vs. *Action/Tracking*.
+Modern organizations rely on both informal communication channels (such as Slack or Microsoft Teams) and structured project management systems (such as Jira or Linear). Connecting these two environments requires bridging two very different semantic layers: conversational discussion versus structured task tracking.
 
-**The Mechanism:**
-1. **Chat Ingestion & Signal Detection**: Chat channels emit high-volume noise. We need to route chat events through a classification model that identifies "actionable intents" or "status updates".
-2. **Entity Resolution (Cross-Domain)**: The extraction layer must be aware of Jira ticket IDs (e.g., "PROJ-123") and Slack thread IDs. We treat structured tickets simply as another `Entity` type.
-3. **Graph Bridging**: 
-   When the unstructured chat discusses "the auth bug", the extractor generates a claim:
-   `[Entity: chat_thread_45] -> (discusses) -> [Entity: concept_auth_bug]`
-   We use our **semantic deduplication engine** (`dedup.py`) to connect this concept to the structured Jira ticket:
-   `[Entity: concept_auth_bug] -> (is_tracked_by) -> [Entity: jira_PROJ_123]`
-4. **The User Experience**: When viewing the Jira ticket in the visualizer, the KnowledgeRetriever pulls all attached Slack threads seamlessly because the `concept_auth_bug` node acts as the bridge.
+### Approach
+
+#### 1. Chat Ingestion and Signal Identification
+
+Chat platforms generate a large amount of conversational noise. To make the data useful, chat messages should first pass through a classification layer that detects meaningful signals such as actionable requests, task updates, or issue discussions.
+
+#### 2. Cross-System Entity Recognition
+
+The extraction pipeline must identify structured identifiers appearing inside conversations. Examples include Jira ticket references like `PROJ-123` or identifiers for specific Slack threads. Within the graph model, these tickets and threads are represented as entities, just like repositories or components.
+
+#### 3. Graph-Level Linking
+
+Suppose a chat thread discusses something like **“the auth bug.”** The extraction step may produce a relationship such as:
+[Entity: chat_thread_45] -> (discusses) -> [Entity: concept_auth_bug]
+
+The deduplication module (`dedup.py`) can then connect this concept node with the corresponding Jira ticket:
+[Entity: concept_auth_bug] -> (tracked_by) -> [Entity: jira_PROJ_123]
+
+This process establishes a connection between informal discussions and the structured issue tracking system.
+
+#### 4. User Experience in the Graph Interface
+
+When a user opens the Jira ticket inside the visualization tool, the retrieval system can automatically locate the intermediate concept node and display related Slack discussions. As a result, users gain immediate context around the issue without manually searching through chat histories.
 
 ---
 
-### 2. Handling Long-Term Memory Drift (Durable vs. Ephemeral)
+## 2. Managing Long-Term Knowledge Drift (Durable vs Ephemeral Information)
 
-As organizations change, facts become outdated (drift). "V2 is launching Q3" might change to "V2 is launching Q4." If we simply overwrite, we lose context. If we keep everything, we generate hallucinations.
+Organizational knowledge constantly evolves. Statements that were once accurate may later change. For example, a statement such as **“Version 2 will launch in Q3”** might later be updated to **“Version 2 will launch in Q4.”**
 
-**The Mechanism:**
-1. **Temporal Validity Modeling**: Implemented in Phase 4 of the prototype. Every claim is tagged by the LLM with its `temporal_validity` (e.g., "Until August", "Current as of v1.2").
-2. **Decay Functions**: In the `KnowledgeRetriever` (Phase 5 query time), edges in the graph receive a "Recency Discount". If two claims conflict (same Subject/Predicate but different Objects), the system evaluates the timestamp of the backing `Evidence`.
-3. **Durable vs. Ephemeral Classification**:
-   - *Durable*: Architectural decisions, historical PR merges, post-mortem summaries. These edges decay very slowly.
-   - *Ephemeral*: Daily standup updates ("I am blocked on X"). These edges decay rapidly (within days).
-   - This distinction is generated by the LLM during Phase 2 Extraction and stored as a metadata weight on the graph edge. 
-4. **Garbage Collection (Compaction)**: Ephemeral edges whose temporal validity has definitively expired are moved from `claims` to a `claims_archive` table, significantly speeding up active graph queries while still retaining the capability for historical lookbacks.
+Simply replacing the old statement removes historical context, while storing all information without prioritization can lead to contradictions.
+
+### Approach
+
+#### 1. Temporal Validity Modeling
+
+Each claim in the system includes temporal metadata generated during extraction. This may include phrases such as *“valid until August”* or *“current as of version 1.2.”* These annotations help the system understand when a claim was relevant.
+
+#### 2. Recency-Based Scoring During Retrieval
+
+During retrieval operations, relationships within the graph are assigned weights based on how recent their supporting evidence is. If two claims conflict (for example, same subject and predicate but different object values), the system evaluates the timestamps of the associated evidence and prioritizes the more recent information.
+
+#### 3. Durable vs Ephemeral Knowledge Classification
+
+Not all information has the same lifespan.
+
+**Durable knowledge includes:**
+
+- architectural decisions  
+- merged pull requests  
+- post-mortem documentation  
+
+**Ephemeral knowledge includes:**
+
+- daily stand-up updates  
+- temporary blockers  
+- short-term planning notes  
+
+During extraction, the language model can label claims with this durability classification, which is stored as metadata within the graph.
+
+#### 4. Graph Compaction and Archiving
+
+Once ephemeral information has clearly expired, it can be moved from the active `claims` table to an archive table. This keeps the primary graph smaller and improves query performance while still preserving historical records for retrospective analysis.
 
 ---
 
-### 3. Retrieval Permissions & Source Access Limits
+## 3. Retrieval Permissions and Source Access Control
 
-A knowledge graph is only as useful as it is secure. An engineer shouldn't use the graph to surface internal HR discussions or private compensation data.
+An organizational knowledge system must enforce strict security policies. Sensitive conversations—such as HR discussions or private management threads—should not be accessible to users who do not have the appropriate permissions.
 
-**The Mechanism:**
-1. **Evidence-Level Authorization (Zero-Trust Retrieval)**: 
-   The graph structure (Nodes) itself is not inherently classified, but the relations (Claims) and the grounding text (Evidence) belong to distinct Source Systems with specific Access Control Lists (ACLs).
-2. **The "Context Pack" Gatekeeper**:
-   In Phase 5, before `KnowledgeRetriever` yields a `Claim` to the user, it checks the `source_id` associated with the `Evidence`. 
-   If the query context is from a user without access to a Slack channel or Jira board, **the claim is redacted**.
-3. **Handling Graph Bleed**:
-   If an entity `Project_X` is retrieved, but all edges pointing to *why* Project_X is delayed require private access, the Retriever returns `Project_X` as an Entity but sterile of its private predicate links.
-4. **Token Injection Architecture**: When a user connects to FastAPI, they supply an OAuth token. The Retriever resolves their ID against an internal ACL map, attaching `user_scopes=[]` to the `QueryRequest`, filtering SQL returns dynamically.
+### Approach
+
+#### 1. Evidence-Level Authorization
+
+While entities in the graph may not themselves be classified, claims and evidence are tied to specific source systems. Each source—such as a Slack channel, Jira board, or GitHub repository—has its own access control rules.
+
+#### 2. Context Pack Validation During Retrieval
+
+Before returning a claim to a user, the retrieval system checks the `source_id` associated with the supporting evidence. If the requesting user does not have access to that source system, the claim is removed from the response.
+
+#### 3. Preventing Information Leakage Through Graph Traversal
+
+In some cases, an entity may be visible while the reasons behind it are restricted. For instance, if `Project_X` is accessible but the explanation for its delay comes from a restricted discussion, the system may return the entity itself but omit the sensitive relationships that reveal private information.
+
+#### 4. Token-Based Permission Injection
+
+When users connect through the FastAPI service, they authenticate using an OAuth token. The system resolves that token into a set of permission scopes and attaches them to the query request. The retrieval layer then filters database queries dynamically based on these scopes, ensuring that only authorized information is returned.
