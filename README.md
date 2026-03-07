@@ -1,76 +1,162 @@
-# Layer10: Organizational Memory Graph Pipeline
+# Layer10 Organizational Memory Graph Pipeline
 
-This is a complete end-to-end Python system that extracts organizational knowledge from an unstructured public corpus (like GitHub issues/PRs), and builds a structured, grounded long-term memory graph optimized for strict evidence grounding and reversibility.
+This project implements an end-to-end system that converts unstructured organizational artifacts into a structured and grounded memory graph. The pipeline extracts entities and relationships from a public corpus (such as GitHub issues and pull requests), performs deduplication and canonicalization, and stores the results in a queryable knowledge graph with strong evidence grounding.
+
+The system demonstrates how scattered organizational knowledge can be transformed into a structured long-term memory system where every claim can be traced back to its supporting evidence.
+
+## System Overview
+
+The system processes unstructured artifacts through several stages to produce a structured memory graph. Each stage of the pipeline is implemented as a separate module.
+```mermaid
+graph TD
+    A[Unstructured Corpus] -->|ingest.py| B[LLM Extraction]
+    B -->|extractor.py| C[Entity & Claim Deduplication]
+    C -->|dedup.py| D[Memory Graph Storage]
+    D -->|graph_store.py| E[Retrieval API]
+    E -->|retriever.py| F[Visualization Dashboard]
+    F -.->|app.py| E
+```
 
 ## Project Structure
 
-- `requirements.txt`: Project dependencies.
-- `ingest.py` (Phase 1): Fetches and deduplicates GitHub issues into an unstructured JSONL corpus.
-- `extractor.py` (Phase 2): Uses the LiteLLM/Instructor stack to map unstructured text into structured Pydantic objects (Entity, Claim, Evidence). Ensures exact-substring grounding character-for-character.
-- `dedup.py` (Phase 3): Reconciles entities using `thefuzz` name-matching and semantically deduplicates relationships utilizing `sentence-transformers` embeddings. Records merge events in an audit log.
-- `graph_store.py` (Phase 4): Ingests the canonicalized components into SQLite and models the network inside `networkx`.
-- `retriever.py` (Phase 5): FastAPI backend endpoint `get_context_pack` demonstrating semantic retrieval.
-- `app.py` (Phase 6): Streamlit interactive Visualization layer (with PyVis) for manual graph deep-diving.
+```text
+layer10_submission/
+├── code/
+│   ├── app.py
+│   ├── ingest.py
+│   ├── extractor.py
+│   ├── dedup.py
+│   ├── graph_store.py
+│   ├── retriever.py
+│   └── requirements.txt
+├── data/
+│   └── graph.db
+├── screenshots/
+│   ├── dashboard.png
+│   ├── graph.png
+│   ├── query.png
+│   └── evidence.png
+├── README.md
+└── WRITEUP.md
+```
+## Pipeline Components
 
-## Quickstart Execution
+### Phase 1: Ingestion (`ingest.py`)
+Downloads issues and pull requests from a selected GitHub repository and converts them into an unstructured JSONL corpus. This stage removes duplicate artifacts and prepares the dataset for extraction.
+* **Output file:** `data/corpus.jsonl`
 
-### 1. Environment Setup
+### Phase 2: Structured Extraction (`extractor.py`)
+Uses LiteLLM and Instructor to convert unstructured text into structured objects. Each claim must include a supporting evidence excerpt that exactly matches the original source text. The extraction produces three types of objects:
+* Entities
+* Claims
+* Evidence
+* **Output file:** `data/extracted.jsonl`
 
-Ensure you have Python 3.10+ installed.
+### Phase 3: Deduplication and Canonicalization (`dedup.py`)
+Reconciles duplicate entities and relationships. Deduplication techniques include fuzzy string matching using `thefuzz` and semantic similarity using `sentence-transformers` embeddings. Merge operations are recorded in an audit log to maintain transparency and allow reversibility.
+* **Output file:** `data/canonical.json`
 
-```bash
-# Create and activate virtual environment
-python3 -m venv venv
-source venv/bin/activate
+### Phase 4: Memory Graph Storage (`graph_store.py`)
+Loads canonicalized entities and claims into an SQLite database. The system also constructs a graph representation using NetworkX. The SQLite database acts as the serialized memory graph.
+* **Generated outputs:** `data/graph.db`, `data/graph_export.json`
 
-# Install dependencies
+### Phase 5: Retrieval API (`retriever.py`)
+Implements a FastAPI backend that supports semantic retrieval from the memory graph. The API returns context packs containing relevant entities, claims, and supporting evidence.
+* **Server address:** `http://localhost:8000`
+* **Endpoint:** `POST /retrieve`
+
+### Phase 6: Visualization (`app.py`)
+Provides a Streamlit-based interactive dashboard that allows users to explore the graph. The interface allows users to visualize the global knowledge graph (implemented using PyVis), explore relationships between entities, execute queries, and inspect supporting evidence.
+
+---
+
+## Setup Instructions
+
+**1. Create and activate a virtual environment:**
+2. Install dependencies:
+
+Bash
 pip install -r requirements.txt
-```
+3. Configure LLM: The extraction phase requires a large language model. By default, the system uses Gemini Flash through LiteLLM. Set the API key before running extraction:
 
-### 2. Configure LLM
-The extraction phase requires an LLM. By default, it uses Gemini Flash via `litellm`.
-You MUST export your key:
-```bash
-export GEMINI_API_KEY="your-api-key-here"
-```
+Bash
+export GEMINI_API_KEY="your_api_key"
+Running the Pipeline
+Execute the following steps sequentially from the code/ directory:
 
-### 3. Run Pipeline End-to-End
+Phase 1 – Data Ingestion
 
-**Phase 1: Ingestion**
-Fetches 100 recent issues/PRs from a public repo (default: `tiangolo/fastapi`) and saves to `data/corpus.jsonl`
-```bash
+Bash
 python ingest.py --repo "tiangolo/fastapi" --limit 100
-```
+Output: data/corpus.jsonl
 
-**Phase 2: LLM Extraction**
-Extracts entities and relationships into `data/extracted.jsonl`.
-*(Note: Because of API rate limits, run a small test first using --limit)*
-```bash
+Phase 2 – Entity and Claim Extraction
+
+Bash
 python extractor.py --limit 10
-```
+Output: data/extracted.jsonl
 
-**Phase 3: Deduplication**
-Merges matching nodes and semantically-identical claims, auditing merges. Saves to `data/canonical.json`.
-```bash
+Phase 3 – Deduplication
+
+Bash
 python dedup.py
-```
+Output: data/canonical.json
 
-**Phase 4: Persistence**
-Loads the canonical data into an SQLite Database (`data/graph.db`) and exports the multi-edge graph to `data/graph_export.json`
-```bash
+Phase 4 – Build Memory Graph
+
+Bash
 python graph_store.py
-```
+Outputs: data/graph.db, data/graph_export.json
 
-### 4. Running the Interfaces
+Running the Interfaces
+Retrieval API
 
-**Phase 5: Retrieval API Server (FastAPI)**
-Runs on `http://localhost:8000`. You can query `/retrieve` via POST for local subgraphs.
-```bash
+Bash
 python retriever.py
-```
+Visualization Dashboard
 
-**Phase 6: Visualization App (Streamlit)**
-Run the front-end dashboard to explore the global map and inspect evidence/merges.
-```bash
+Bash
 streamlit run app.py
-```
+The dashboard allows users to explore the knowledge graph, inspect relationships, run queries, and examine evidence grounding.
+
+Example Queries
+Which entities are related to repository X?
+
+What claims mention component Y?
+
+What evidence supports relationship Z?
+
+Reproducibility
+To reproduce the project from scratch, follow these steps:
+
+Install dependencies.
+
+Configure the LLM API key.
+
+Run ingestion.
+
+Run extraction.
+
+Run deduplication.
+
+Build the graph.
+
+Start the retrieval API.
+
+Launch the Streamlit visualization.
+
+Following these steps recreates the complete memory graph pipeline.
+
+Outputs Included
+This submission includes the following outputs:
+
+Serialized memory graph stored in data/graph.db
+
+Graph export file
+
+Screenshots demonstrating the visualization interface
+
+Instructions for reproducing the pipeline
+
+These outputs demonstrate that the system runs end to end.
+```bash
