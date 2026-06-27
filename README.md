@@ -1,4 +1,4 @@
-# Layer10 Organizational Memory Graph Pipeline
+#  Organizational Memory Graph Pipeline
 
 This project implements an end-to-end system that converts unstructured organizational artifacts into a structured and grounded memory graph. The pipeline extracts entities and relationships from a public corpus (such as GitHub issues and pull requests), performs deduplication and canonicalization, and stores the results in a queryable knowledge graph with strong evidence grounding.
 
